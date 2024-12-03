@@ -1,0 +1,257 @@
+import uuid  
+import httpx
+import time
+import re
+import ddddocr
+from playwright.sync_api import sync_playwright
+
+class AutoWatch:  
+    def __enter__(self):  
+        self.playwright = sync_playwright().start()  
+        self.browser = self.playwright.firefox.launch(headless=False)  
+        self.context = self.browser.new_context()  
+        self.page = self.context.new_page()  
+        return self
+
+    def __init__(self,usrname,passwd):
+        self.usrname = usrname
+        self.passwd = passwd
+        self.cookies = {}
+        self.token = None
+        self.plan_type = {"公需课":"77_8","专业课":"77_11","职业资格":"77_25"}
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):  
+        # 关闭页面、上下文和浏览器  
+        if hasattr(self, 'page'):  
+            self.page.close()  
+        if hasattr(self, 'context'):  
+            self.context.close()  
+        if hasattr(self, 'browser'):  
+            self.browser.close()  
+        # 停止Playwright实例  
+        self.playwright.stop() 
+
+    def start(self,plan_type:str,plan_name:str,year:int = None):
+        try:
+            self.getToken()
+        except Exception as e:
+            print(e)
+            return
+        try:
+            trainplanId = self.get_trainplanId(plan_type,plan_name,year)
+            if trainplanId is None:
+                print("未找到对应课程")
+                return
+            self.page.goto(f"https://gp.chinahrt.com/index.html#/v_selected_course?trainplanId={trainplanId}&platformId=77&hidePlanEndDate=false")
+        except Exception as e:
+            print(e)
+            return
+        course_id_list = self.get_all_coursId(trainplanId)
+        watch_location = []
+        for i in course_id_list:
+            result = self.get_watch_list(i,trainplanId)
+            if result is not None:
+                watch_location.append(result)
+        if not watch_location:
+            print("没有需要观看的课程")
+            return
+        for i in watch_location:
+            
+            self.page.goto(f"https://gp.chinahrt.com/index.html#/v_video?platformId=77&trainplanId={trainplanId}&courseId={i["watch_id"]}&sectionId={i["sectionId"]}",wait_until="domcontentloaded")
+                
+            time.sleep(5)
+            while True:
+                self.check_play()
+                result = self.check_finished(i["courseId"],trainplanId)
+                if result:
+                    break
+                time.sleep(30)
+                
+        
+
+    def check_play(self):
+        try:
+            frame_element = self.page.query_selector('#iframe')
+            frame = frame_element.content_frame()
+            result1 = frame.query_selector('//*[@id="video"]/div/div[18]/canvas')
+            result2 = frame.wait_for_selector('//*[@id="video"]/div/div[10]/canvas',state="attached")
+            if result1 and result1.is_visible() and result1.is_enabled():
+                result1.click()
+            if result2 and result2.is_visible() and result2.is_enabled():
+                time.sleep(5)
+                result2.click()
+                print("点击播放按钮")
+        except Exception as e:
+            print(e)
+
+    def check_finished(self,course_id,trainplanId):
+        data = self.get_course_detail(course_id,trainplanId)
+        if data is None:
+            print("获取信息失败")
+            return False
+        a= data["course"]["chapter_list"][-1]["section_list"][-1]["total_time"]
+        b = data["course"]["chapter_list"][-1]["section_list"][-1]["study_time"]
+        print(a,b)
+        if a == b:
+            print(f"{course_id}播放结束")
+            return True
+        return False
+
+    def getToken(self):
+        self.page.goto('https://gp.chinahrt.com/',wait_until="networkidle")
+        self.page.get_by_placeholder("账号").fill(self.usrname)
+        self.page.get_by_placeholder("密码").fill(self.passwd)
+        img = self.page.get_by_alt_text("验证码")
+        captcha = img.screenshot()
+        ocr = ddddocr.DdddOcr()
+        res = ocr.classification(captcha)
+        old_title = self.page.title()
+        self.page.get_by_placeholder("验证码").fill(res)
+        self.page.get_by_role("button", name=re.compile("登录", re.IGNORECASE)).click()
+        new_title = self.page.title()
+        while old_title == new_title:
+            self.page.get_by_text("换一张").click()
+            img = self.page.get_by_alt_text("验证码")
+            img.screenshot(path="1.png")
+            ocr = ddddocr.DdddOcr()
+            with open("1.png","rb") as f:
+                img_b = f.read()
+            res = ocr.classification(img_b)
+            self.page.get_by_placeholder("验证码").fill(res)
+            self.page.get_by_role("button", name=re.compile("登录", re.IGNORECASE)).click()
+            new_title = self.page.title()
+            time.sleep(4)
+        time.sleep(1)
+        handle = self.page.evaluate_handle('sessionStorage.getItem("jwtToken")')  
+        self.token = handle.json_value()
+        cookies = self.context.cookies()
+        for cookie in cookies:
+            self.cookies[cookie["name"]]   = cookie["value"]  
+  
+    def get_trainplanId(self,plan_type:str,plan_name:str,year:int = None):
+        """get trainplanId
+
+        Args:
+            plan_type (str): 公需课、专业课、职业资格
+            plan_name (str): plan_name
+            year (int): course year
+        """
+        if year is None:
+            current_timestamp = time.time()  
+            current_struct_time = time.localtime(current_timestamp)    
+            year = current_struct_time.tm_year
+        url = "https://gp.chinahrt.com/gp6/lms/stu/trainplan/list"  
+        params = {
+        "isFinish":0,
+        "pageSize":5,
+        "curPage":1,
+        "trainplanType":self.plan_type[plan_type],
+        "year":year,
+        "sortIsYear":1,
+        "t":uuid.uuid4(),
+        "platformId":77
+    }
+        headers = {
+        "user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+        "host":"gp.chinahrt.com",
+        "hrttoken":self.token,
+    }
+        response = httpx.get(url,headers=headers,params=params,cookies=self.cookies)
+        try:
+            all_data = response.json()["data"]["listData"]
+            for i in all_data:
+                if i["name"] == plan_name:
+                    return i["id"]
+            return None
+        except Exception as e:
+            print(e)
+
+    def get_all_coursId(self,trainplanId):
+        url = "https://gp.chinahrt.com/gp6/lms/stu/trainplanCourseHandle/selected_course"
+        page = 1
+        params = {
+            "trainplanId":trainplanId,
+            "platformId":77,
+            "curPage":page,
+            "pageSize":12,
+            "selectCourseClassId":"",
+            "classType":"",
+            "learnFinish":0,
+            "sortField":1,
+            "sortType":"DESC",
+            "t":uuid.uuid4(),
+        }
+        headers = {
+        "user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+        "host":"gp.chinahrt.com",
+        "hrttoken":self.token,
+        }
+        try:
+            response = httpx.get(url,params=params,headers=headers,cookies=self.cookies)
+            data = response.json()["data"]
+            course_list = data["courseStudyList"]
+            totalCount  = data["totalCount"]
+            course_id_list = []
+            for i in course_list:
+                course_id_list.append(i["courseId"])
+            if totalCount>12:
+                full_pages = totalCount // 12       
+                if totalCount % 12 != 0:  
+                    full_pages += 1
+                for i in range(2,full_pages+1):
+                    params["curPage"] = i
+                    response = httpx.get(url,params=params,headers=headers,cookies=self.cookies)
+                    data = response.json()["data"]
+                    course_list = data["courseStudyList"]
+                    for i in course_list:
+                        course_id_list.append(i["courseId"])
+            return course_id_list
+        except Exception as e:
+            print(e)
+            return None
+    
+    def get_watch_list(self,courseId,trainplanId):
+        try:
+            data = self.get_course_detail(courseId,trainplanId)
+            for i in data["course"]["chapter_list"]:
+                    for j in i["section_list"]:
+                        if j["total_time"] != j["study_time"]:
+                            return {"courseId":courseId,"sectionId":j["id"],"watch_id":i["id"]}
+            return None
+        except Exception as e:
+            print(f"Failed to get watch_list:{e}")
+            return None
+
+    def get_course_detail(self,courseId,trainplanId):
+        url = "https://gp.chinahrt.com/gp6/lms/stu/course/courseDetail"
+        params = {
+            "courseId":courseId,
+            "trainplanId":trainplanId,
+            "platformId":77,
+            "t":uuid.uuid4()
+        }
+        headers = {
+        "user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+        "host":"gp.chinahrt.com",
+        "hrttoken":self.token,
+        }
+        response = httpx.get(url,headers=headers,params=params,cookies=self.cookies)
+        try:
+            result = response.json()
+            return result["data"]
+        except Exception as e:
+            print(f"Failed to get course detail:{e}")
+            return None
+        
+
+
+  
+
+if __name__ == "__main__":
+    usrname = ""
+    passwd = ""
+    plan_type = "公需课"
+    with AutoWatch(usrname,passwd) as watcher:
+        watcher.start(plan_type,"2024年天津市专业技术人员继续教育网公需课学习计划")
+
+
