@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 class AutoWatch:  
     def __enter__(self):  
         self.playwright = sync_playwright().start()  
-        self.browser = self.playwright.firefox.launch(headless=False)  
+        self.browser = self.playwright.chromium.launch(channel="msedge",headless=False) 
         self.context = self.browser.new_context()  
         self.page = self.context.new_page()  
         return self
@@ -47,6 +47,7 @@ class AutoWatch:
             print(e)
             return
         course_id_list = self.get_all_coursId(trainplanId)
+        
         watch_location = []
         for i in course_id_list:
             result = self.get_watch_list(i,trainplanId)
@@ -56,15 +57,13 @@ class AutoWatch:
             print("没有需要观看的课程")
             return
         for i in watch_location:
-            
             self.page.goto(f"https://gp.chinahrt.com/index.html#/v_video?platformId=77&trainplanId={trainplanId}&courseId={i["watch_id"]}&sectionId={i["sectionId"]}",wait_until="domcontentloaded")
-                
             time.sleep(5)
             while True:
-                self.check_play()
                 result = self.check_finished(i["courseId"],trainplanId)
                 if result:
                     break
+                self.check_play()
                 time.sleep(30)
                 
         
@@ -89,12 +88,26 @@ class AutoWatch:
         if data is None:
             print("获取信息失败")
             return False
+        current_url = self.page.url
+        current_section =  re.search(r"sectionId=([^&]+)", current_url).group(1)
         a= data["course"]["chapter_list"][-1]["section_list"][-1]["total_time"]
         b = data["course"]["chapter_list"][-1]["section_list"][-1]["study_time"]
-        print(a,b)
         if a == b:
             print(f"{course_id}播放结束")
             return True
+        for chapter_index in range(len(data["course"]["chapter_list"])):
+            chapter = data["course"]["chapter_list"][chapter_index]
+            for i in range(len(chapter["section_list"])):
+                if chapter["section_list"][i]["id"] == current_section:
+                    print(f"当前正在观看：{chapter["section_list"][i]["name"]}   学习进度：{chapter["section_list"][i]["studyTimeStr"]}/{chapter["section_list"][i]["total_time_str"]}")
+                    if chapter["section_list"][i]["study_status"]=="已学完":
+                        if i == len(chapter["section_list"]):
+                            next_section = data["course"]["chapter_list"][chapter_index+1]["section_list"][0]["id"]
+                        else:
+                            next_section = chapter["section_list"][i+1]["id"]
+                        new_url = re.sub(r"(sectionId=)[^&]*", f"sectionId={next_section }",current_url)
+                        self.page.goto(new_url)
+                        print("切换下一集")
         return False
 
     def getToken(self):
@@ -235,8 +248,9 @@ class AutoWatch:
         "host":"gp.chinahrt.com",
         "hrttoken":self.token,
         }
-        response = httpx.get(url,headers=headers,params=params,cookies=self.cookies)
+        
         try:
+            response = httpx.get(url,headers=headers,params=params,cookies=self.cookies)
             result = response.json()
             return result["data"]
         except Exception as e:
@@ -252,6 +266,6 @@ if __name__ == "__main__":
     passwd = ""
     plan_type = "公需课"
     with AutoWatch(usrname,passwd) as watcher:
-        watcher.start(plan_type,"2024年天津市专业技术人员继续教育网公需课学习计划")
+        watcher.start(plan_type,"2025年天津市专业技术人员继续教育网公需课学习计划")
 
 
