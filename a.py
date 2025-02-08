@@ -3,6 +3,8 @@ import httpx
 import time
 import re
 import ddddocr
+import json
+from os import path, getcwd
 from playwright.sync_api import sync_playwright
 
 class AutoWatch:  
@@ -116,7 +118,8 @@ class AutoWatch:
         self.page.get_by_placeholder("密码").fill(self.passwd)
         img = self.page.get_by_alt_text("验证码")
         captcha = img.screenshot()
-        ocr = ddddocr.DdddOcr()
+        print(path.join(getcwd(),"common_old.onnx"))
+        ocr = ddddocr.DdddOcr(show_ad=False)
         res = ocr.classification(captcha)
         old_title = self.page.title()
         self.page.get_by_placeholder("验证码").fill(res)
@@ -262,10 +265,17 @@ class AutoWatch:
   
 
 if __name__ == "__main__":
-    usrname = ""
-    passwd = ""
-    plan_type = "公需课"
-    with AutoWatch(usrname,passwd) as watcher:
-        watcher.start(plan_type,"2025年天津市专业技术人员继续教育网公需课学习计划")
+    config_path = path.join(getcwd(),"config.json")
+    if not path.exists(config_path):
+        config = {"usrname":"","passwd":"","plan_type":"","course_name":"","year":""}
+        with open(config_path,"w",encoding="utf8") as f:
+            f.write(json.dumps(config,ensure_ascii=False))
+        print("请在当前目录下的config.json内填入:\n用户名、密码、课程类型(如：公需课)、课程所在年份\n课程名称（如：2025年天津市专业技术人员继续教育网公需课学习计划）后重新启动本程序")
+        input("\n按任意键退出")
+    else:
+        with open(config_path,"r",encoding="utf8") as f:
+            config = json.loads(f.read())
+        with AutoWatch(config["usrname"],config["passwd"]) as watcher:
+            watcher.start(config["plan_type"],config["course_name"],int(config["year"]))
 
 
