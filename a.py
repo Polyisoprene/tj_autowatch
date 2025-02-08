@@ -118,7 +118,6 @@ class AutoWatch:
         self.page.get_by_placeholder("密码").fill(self.passwd)
         img = self.page.get_by_alt_text("验证码")
         captcha = img.screenshot()
-        print(path.join(getcwd(),"common_old.onnx"))
         ocr = ddddocr.DdddOcr(show_ad=False)
         res = ocr.classification(captcha)
         old_title = self.page.title()
