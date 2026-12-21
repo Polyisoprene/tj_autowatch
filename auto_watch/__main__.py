@@ -398,12 +398,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _force_utf8() -> None:
-    """确保中文输出在 Windows 控制台不会因编码崩溃。
+    """UTF-8 输出 + 把 Windows 控制台也切到 UTF-8。
 
-    cp936 / cp1252 控制台打印中文会抛 UnicodeEncodeError。
-    无法编码的字符降级为替代符，总比整个程序崩掉好。
+    只改程序输出是不够的：Windows 控制台默认 GBK，会把 UTF-8 字节
+    按 GBK 解码成「涓枃娴嬭瘯」。必须同时切换控制台代码页。
     """
     import sys
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetConsoleOutputCP(65001)
+            kernel32.SetConsoleCP(65001)
+        except Exception:
+            pass
 
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
