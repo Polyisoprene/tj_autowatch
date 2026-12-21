@@ -75,6 +75,7 @@ jobs:
             --name autowatch \
             --clean \
             --noconfirm \
+            --additional-hooks-dir=hooks \
             --exclude-module ddddocr \
             --exclude-module onnxruntime \
             --exclude-module cv2 \
