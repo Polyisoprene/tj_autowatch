@@ -1337,3 +1337,129 @@ def test_progress_event_carries_course_id(tmp_path):
     with_progress = [e for e in events.events if e.progress is not None]
     assert with_progress, "没有进度事件"
     assert all(e.progress.course_id == "c1" for e in with_progress)
+
+# --------------------------------------------------------------------------- #
+# 学完的课程必须从未完成挪到已完成
+# --------------------------------------------------------------------------- #
+
+
+def test_finished_course_moves_to_finished_tab(tmp_path):
+    """进度到 100% 时，课程要从未完成移到已完成。
+
+    真实现象：截图里「人工智能通识」显示 100.0%，
+    却仍然留在「未完成」标签页，用户以为没学完。
+    """
+    async def real():
+        app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
+        async with app.run_test(size=(141, 44)) as pilot:
+            await pilot.pause()
+            app._show_courses(
+                plan_2026(),
+                [
+                    brief("c1", "课程一"),
+                    brief("c2", "课程二"),
+                ],
+                [],
+                [],
+            )
+            await pilot.pause()
+
+            panel = app.query_one(CoursePanel)
+            assert len(panel._pending) == 2
+            assert len(panel._finished) == 0
+
+            # 课程一学完：8227/8227
+            panel.update_course_progress("c1", studied=8227, total=8227)
+            await pilot.pause()
+
+            assert len(panel._pending) == 1, "学完的应从未完成移除"
+            assert len(panel._finished) == 1, "学完的应进入已完成"
+            assert panel._pending[0].course_id == "c2"
+            assert panel._finished[0].course_id == "c1"
+
+            # 未完成表里不该再有 c1
+            table = app.query_one("#table-pending", DataTable)
+            assert table.row_count == 1
+
+            # 已完成表里应该有
+            finished = app.query_one("#table-finished", DataTable)
+            assert finished.row_count == 1
+
+    run(real())
+
+
+def test_partial_progress_stays_pending(tmp_path):
+    """没学完的课程不能被误挪走。"""
+    async def real():
+        app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
+        async with app.run_test(size=(141, 44)) as pilot:
+            await pilot.pause()
+            app._show_courses(plan_2026(), [brief("c1", "课程一")], [], [])
+            await pilot.pause()
+
+            panel = app.query_one(CoursePanel)
+            panel.update_course_progress("c1", studied=210, total=8166)
+            await pilot.pause()
+
+            assert len(panel._pending) == 1, "没学完不该被挪走"
+            assert len(panel._finished) == 0
+            assert abs(panel._pending[0].real_percent - 2.57) < 0.1
+
+    run(real())
+
+
+def test_finished_course_removed_from_checked(tmp_path):
+    """学完后要从勾选集合里去掉，避免下次学习还带着它。"""
+    async def real():
+        app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
+        async with app.run_test(size=(141, 44)) as pilot:
+            await pilot.pause()
+            app._show_courses(plan_2026(), [brief("c1", "课程一")], [], [])
+            await pilot.pause()
+
+            panel = app.query_one(CoursePanel)
+            table = app.query_one("#table-pending", DataTable)
+            table.move_cursor(row=0)
+            await pilot.pause()
+            app.action_toggle()
+            await pilot.pause()
+            assert any(c.course_id == "c1" for c in panel.checked_courses())
+            assert "c1" in panel._checked
+
+            panel.update_course_progress("c1", studied=100, total=100)
+            await pilot.pause()
+
+            assert "c1" not in panel._checked, "学完的应从勾选里去掉"
+            assert not any(c.course_id == "c1" for c in panel.checked_courses())
+
+    run(real())
+
+
+def test_tab_labels_show_counts(tmp_path):
+    """标签页要显示数量，让人看到课程被挪走了。"""
+    async def real():
+        from textual.widgets import TabbedContent
+
+        app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
+        async with app.run_test(size=(141, 44)) as pilot:
+            await pilot.pause()
+            app._show_courses(
+                plan_2026(),
+                [brief("c1", "课程一"), brief("c2", "课程二")],
+                [brief("c3", "课程三")],
+                [],
+            )
+            await pilot.pause()
+
+            tabs = app.query_one(TabbedContent)
+            assert "2" in str(tabs.get_tab("tab-pending").label.plain)
+            assert "1" in str(tabs.get_tab("tab-finished").label.plain)
+
+            panel = app.query_one(CoursePanel)
+            panel.update_course_progress("c1", studied=500, total=500)
+            await pilot.pause()
+
+            assert "1" in str(tabs.get_tab("tab-pending").label.plain)
+            assert "2" in str(tabs.get_tab("tab-finished").label.plain)
+
+    run(real())

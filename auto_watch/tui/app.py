@@ -195,21 +195,25 @@ class CoursePanel(Static):
             table.add_row(*self._row_cells(course, mark, percent_note=course.fee_text),
                           key=course.course_id)
 
+        # 标签页上显示数量，一眼能看出「学完的挪走了」
+        self._update_tab_labels()
+
     def update_course_progress(
         self, course_id: str, studied: int, total: int
     ) -> bool:
         """更新单门课程的真实进度（小节已学 / 总时长）。
 
-        只改进度列，不动光标、滚动和勾选。
+        课程学完后要把它从「未完成」挪到「已完成」，
+        否则会出现「显示 100% 却还留在未完成」的怪现象。
         返回是否真的更新了。
         """
         if total <= 0:
             return False
 
-        table = self.query_one("#table-pending", DataTable)
         for index, old in enumerate(self._pending):
             if old.course_id != course_id:
                 continue
+
             new = CourseBrief(
                 course_id=old.course_id,
                 name=old.name,
@@ -223,14 +227,29 @@ class CoursePanel(Static):
                 class_fee=old.class_fee,
                 requires_exam=old.requires_exam,
             )
-            try:
-                # 第 5 列（索引 4）是「进度」
-                table.update_cell_at((index, 4), new.progress_text)
-            except Exception:
-                return False
-            self._pending[index] = new
+
+            if new.real_percent >= 100.0:
+                self._move_to_finished(new)
+            else:
+                table = self.query_one("#table-pending", DataTable)
+                try:
+                    # 第 5 列（索引 4）是「进度」
+                    table.update_cell_at((index, 4), new.progress_text)
+                except Exception:
+                    return False
+                self._pending[index] = new
             return True
         return False
+
+    def _move_to_finished(self, course: CourseBrief) -> None:
+        """把学完的课程从未完成移到已完成，并刷新角标。"""
+        self._pending = [c for c in self._pending if c.course_id != course.course_id]
+        self._finished = [course] + [
+            c for c in self._finished if c.course_id != course.course_id
+        ]
+        self._checked.discard(course.course_id)
+        self._refresh_pending()
+        self._refresh_finished()
 
     def replace_pending(self, briefs: list[CourseBrief]) -> int:
         """用新的课程数据替换未完成列表，但保留光标与勾选。
@@ -325,6 +344,36 @@ class CoursePanel(Static):
                           key=course.course_id)
         if row is not None and table.row_count:
             table.move_cursor(row=min(row, table.row_count - 1))
+        self._update_tab_labels()
+
+    def _refresh_finished(self) -> None:
+        """重绘已完成课程表（保留光标位置）。"""
+        table = self.query_one("#table-finished", DataTable)
+        row = table.cursor_row
+        table.clear()
+        for course in self._finished:
+            table.add_row(*self._row_cells(course, "✔", percent_note="100%"),
+                          key=course.course_id)
+        if row is not None and table.row_count:
+            table.move_cursor(row=min(row, table.row_count - 1))
+        self._update_tab_labels()
+
+    def _update_tab_labels(self) -> None:
+        """让标签页上的数量跟着变，用户能立刻看到课程被挪走了。"""
+        labels = {
+            "tab-pending": f"未完成 {len(self._pending)}",
+            "tab-finished": f"已完成 {len(self._finished)}",
+            "tab-selectable": f"可选的课 {len(self._selectable)}",
+        }
+        try:
+            tabs = self.query_one(TabbedContent)
+            for tab_id, label in labels.items():
+                tab = tabs.get_tab(tab_id)
+                if tab is not None:
+                    tab.label = label
+        except Exception:
+            # 标签页结构变化不应影响主流程
+            pass
 
     def current_selectable(self) -> CourseBrief | None:
         """取「可选的课」里当前光标所在课程。
