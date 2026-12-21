@@ -35,7 +35,7 @@ jobs:
 
   # 构建单文件可执行
   build:
-    name: 构建 ${{ matrix.os }}
+    name: 构建单文件
     needs: test
     runs-on: ${{ matrix.os }}
     strategy:

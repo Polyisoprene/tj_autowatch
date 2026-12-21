@@ -864,30 +864,32 @@ def test_waiting_shows_countdown(tmp_path):
 
 
 def test_countdown_decreases_over_time(tmp_path):
-    """倒计时必须随时间递减，证明指示器是活的。"""
-    async def scenario():
-        import time as _time
+    """倒计时必须随时间递减，证明指示器是活的。
 
+    用 panel.clock 注入假时钟：只影响 WatchPanel，不碰全局 time，
+    否则会破坏 textual 的事件循环定时器（曾导致测试卡死）。
+    """
+    async def scenario():
         from auto_watch.tui.app import WatchPanel
+
+        fake_now = {"value": 5000.0}
 
         app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             panel = app.query_one(WatchPanel)
-            panel.update_state(StudyState.WAITING, eta_seconds=30)
-            await pilot.pause()
+            panel.clock = lambda: fake_now["value"]
 
-            panel._last_event_at = _time.monotonic()
-            panel._render_state()
+            panel.update_state(StudyState.WAITING, eta_seconds=30)
             await pilot.pause()
             first = _state_text(app)
 
-            panel._last_event_at = _time.monotonic() - 20
+            fake_now["value"] += 20.0
             panel._render_state()
             await pilot.pause()
             later = _state_text(app)
 
-            assert "30s" in first
+            assert "30s" in first, f"初始倒计时不对：{first}"
             assert "10s" in later, f"倒计时没递减：{later}"
 
     run(scenario())
@@ -896,23 +898,26 @@ def test_countdown_decreases_over_time(tmp_path):
 def test_stall_detection_turns_red(tmp_path):
     """等待远超预计时间时，必须提示可能卡住。"""
     async def scenario():
-        import time as _time
-
         from auto_watch.tui.app import WatchPanel
+
+        fake_now = {"value": 1000.0}
 
         app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             panel = app.query_one(WatchPanel)
+            panel.clock = lambda: fake_now["value"]
+
             panel.update_state(StudyState.WAITING, eta_seconds=5)
             await pilot.pause()
 
-            panel._last_event_at = _time.monotonic() - 60
+            # 前进 60 秒，远超 eta * STALL_FACTOR(1.8)
+            fake_now["value"] += 60.0
             panel._render_state()
             await pilot.pause()
 
             text = _state_text(app)
-            assert "可能卡住" in text
+            assert "可能卡住" in text, f"未触发卡住提示：{text}"
             assert "red" in text
 
     run(scenario())
@@ -1160,9 +1165,13 @@ def test_progress_refresh_keeps_cursor_and_checks(tmp_path):
             await pilot.pause()
 
             app._handle_event(_progress_event())
-            for _ in range(30):
-                await asyncio.sleep(0.1)
+            # 等后台刷新线程把结果放进队列，再让 UI 消费
+            for _ in range(50):
+                await asyncio.sleep(0.02)
+                if not app._refresh_inflight and app._event_queue.empty():
+                    break
                 await pilot.pause()
+            await pilot.pause()
 
             assert table.cursor_row == 2, f"光标丢了：{table.cursor_row}"
             assert len(app.query_one(CoursePanel).checked_courses()) == 1

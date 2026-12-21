@@ -362,6 +362,9 @@ class WatchPanel(Static):
         yield Label("", id="watch-time")
         yield Label("", id="watch-meta")
 
+    #: 可注入的时钟，测试用假时钟避免依赖真实时间
+    clock = staticmethod(time.monotonic)
+
     def on_mount(self) -> None:
         self._state: StudyState = StudyState.IDLE
         self._last_event_at: float = 0.0
@@ -395,7 +398,7 @@ class WatchPanel(Static):
         """收到状态事件时调用（记录时间点，由 _tick 负责渲染）。"""
         self._state = state
         self._eta = eta_seconds
-        self._last_event_at = time.monotonic()
+        self._last_event_at = self.clock()
         self._render_state()
 
     # -- 内部：由 UI 时钟驱动 -------------------------------------------- #
@@ -411,7 +414,7 @@ class WatchPanel(Static):
     def _elapsed(self) -> float:
         if self._last_event_at <= 0:
             return 0.0
-        return time.monotonic() - self._last_event_at
+        return self.clock() - self._last_event_at
 
     def _render_state(self) -> None:
         try:
