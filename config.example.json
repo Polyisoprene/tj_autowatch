@@ -1,0 +1,11 @@
+{
+  "username": "",
+  "password": "",
+  "platform_id": "",
+  "max_login_attempts": 6,
+  "plan_type": "公需课",
+  "plan_name": "2025年天津市专业技术人员继续教育网公需科目学习计划",
+  "plan_year": 2025,
+  "study_step_seconds": 30,
+  "study_pause_seconds": 0.2
+}

@@ -1,0 +1,22 @@
+# 虚拟环境与缓存
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 构建产物
+build/
+dist/
+*.spec
+
+# 本地配置（含真实账号密码）
+config.json
+config.local.json
+
+# 调试产物
+play_page.html
+*.log
+
+# 编辑器
+.vscode/
+.idea/

@@ -1,0 +1,11 @@
+# 运行必需（打包单文件的全部依赖）
+httpx>=0.27
+textual>=0.80
+
+# 可选：只有想切回 ddddocr 做 OCR 才需要安装
+# 注意：装上后会多出约 330MB 依赖（onnxruntime + opencv + numpy + 模型）
+# 用法：auto_watch login --ocr ddddocr
+# ddddocr>=1.5
+
+# 开发/测试
+pytest>=8
