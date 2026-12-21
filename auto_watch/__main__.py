@@ -391,7 +391,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _force_utf8() -> None:
+    """确保中文输出在 Windows 控制台不会因编码崩溃。
+
+    cp936 / cp1252 控制台打印中文会抛 UnicodeEncodeError。
+    无法编码的字符降级为替代符，总比整个程序崩掉好。
+    """
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _force_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
     return args.func(args)
