@@ -271,7 +271,9 @@ def cmd_courses(args: argparse.Namespace) -> int:
 
         print("计划：" + plan.name)
         for finished in (False, True):
-            courses = repository.list_courses(plan, finished=finished)
+            courses = repository.list_courses(
+                plan, finished=finished, with_progress=getattr(args, "progress", False)
+            )
             label = "已完成" if finished else "未完成"
             print("\n" + label + "课程 " + str(len(courses)) + " 门：")
             for course in courses:
@@ -378,6 +380,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     courses = sub.add_parser("courses", help="列出计划下的课程")
     courses.add_argument("-c", "--config", default="config.json")
+    courses.add_argument(
+        "-p", "--progress", action="store_true",
+        help="查询每门课的真实进度（逐门查详情，较慢）",
+    )
     _add_plan_args(courses)
     courses.set_defaults(func=cmd_courses)
 

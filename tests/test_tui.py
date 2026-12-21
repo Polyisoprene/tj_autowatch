@@ -1078,20 +1078,35 @@ def test_minimum_course_rows_by_height(tmp_path, height):
 
 
 class _ProgressRepo:
-    """每次 list_courses 返回递增的进度。"""
+    """每次 get_course 返回递增的真实进度。"""
 
-    def __init__(self, step=15.0):
+    def __init__(self, step_seconds=600):
         self.calls = 0
-        self.step = step
+        self.step_seconds = step_seconds
 
-    def list_courses(self, plan, *, finished):
+    def get_course(self, plan, course_id):
         self.calls += 1
-        pct = min(100.0, 10.0 + self.calls * self.step)
+        studied = min(8000, 1000 + self.calls * self.step_seconds)
+        return Course(
+            id=course_id,
+            name="课程一",
+            chapters=(
+                Chapter(
+                    id="ch1", name="第一章",
+                    sections=(
+                        Section(id="s1", name="第1节",
+                                total_seconds=8000, studied_seconds=studied),
+                    ),
+                ),
+            ),
+        )
+
+    def list_courses(self, plan, *, finished, with_progress=False):
         return [
             CourseBrief(course_id="c1", name="课程一", scores=3,
-                        duration_seconds=8000, learn_percent=pct),
+                        duration_seconds=8000, learn_percent=0.0),
             CourseBrief(course_id="c2", name="课程二", scores=3,
-                        duration_seconds=8000, learn_percent=5.0),
+                        duration_seconds=8000, learn_percent=0.0),
         ]
 
     def plan_progress(self, plan):
@@ -1130,15 +1145,16 @@ def test_progress_updates_after_report(tmp_path):
             before = str(table.get_row_at(0)[4])
 
             app._handle_event(_progress_event())
-            # 等后台线程拉取 + UI 消费队列
-            for _ in range(30):
-                await asyncio.sleep(0.1)
+            # 等后台线程查详情 + UI 消费队列
+            for _ in range(60):
+                await asyncio.sleep(0.05)
                 await pilot.pause()
                 if str(table.get_row_at(0)[4]) != before:
                     break
 
             after = str(table.get_row_at(0)[4])
             assert after != before, f"进度没更新，仍是 {after}"
+            assert "%" in after
 
     run(real())
 
@@ -1199,7 +1215,7 @@ def test_refresh_skipped_when_inflight(tmp_path):
     run(real())
 
 
-def test_update_progress_only_changes_progress_column(tmp_path):
+def test_update_course_progress_changes_only_progress(tmp_path):
     """增量刷新只改进度列，其它列保持原值。"""
     async def real():
         app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
@@ -1208,7 +1224,7 @@ def test_update_progress_only_changes_progress_column(tmp_path):
             app._show_courses(
                 plan_2026(),
                 [CourseBrief(course_id="c1", name="课程一", scores=3,
-                             duration_seconds=8000, learn_percent=10.0,
+                             duration_seconds=8000, learn_percent=0.0,
                              teacher="某老师", requires_exam=True)],
                 [], [],
             )
@@ -1218,14 +1234,53 @@ def test_update_progress_only_changes_progress_column(tmp_path):
             table = app.query_one("#table-pending", DataTable)
             before = [str(c) for c in table.get_row_at(0)]
 
-            panel.update_progress_only({"c1": 42.0})
+            # 小节级进度：已学 3360 / 总 8000 = 42%
+            panel.update_course_progress("c1", studied=3360, total=8000)
             await pilot.pause()
             after = [str(c) for c in table.get_row_at(0)]
 
-            assert after[4] == "42%"
+            assert after[4] == "42.0%", after[4]
             assert after[1] == before[1]   # 名称
             assert after[5] == before[5]   # 考试标记
             assert after[6] == before[6]   # 教师
+
+    run(real())
+
+
+def test_real_percent_prefers_section_data():
+    """有小节数据时用真实进度，没有时退回 learnPercent。"""
+    no_detail = CourseBrief(course_id="c1", name="x", learn_percent=0.0)
+    assert no_detail.progress_text == "0%"
+    assert not no_detail.has_detail
+
+    finished_flag = CourseBrief(course_id="c2", name="y", learn_percent=100.0)
+    assert finished_flag.progress_text == "100%"
+
+    with_detail = CourseBrief(
+        course_id="c3", name="z", learn_percent=0.0,
+        studied_seconds=330, total_seconds=8378,
+    )
+    assert with_detail.has_detail
+    assert abs(with_detail.real_percent - 3.938) < 0.01
+    assert with_detail.progress_text == "3.9%"
+
+
+def test_update_course_progress_ignores_zero_total(tmp_path):
+    """总时长为 0 时不应更新，避免除零和错误显示。"""
+    async def real():
+        app = AutoWatchApp(config_path=str(tmp_path / "none.json"))
+        async with app.run_test(size=(141, 44)) as pilot:
+            await pilot.pause()
+            app._show_courses(plan_2026(), [brief("c1", "课程一")], [], [])
+            await pilot.pause()
+
+            panel = app.query_one(CoursePanel)
+            table = app.query_one("#table-pending", DataTable)
+            before = str(table.get_row_at(0)[4])
+
+            assert panel.update_course_progress("c1", studied=10, total=0) is False
+            await pilot.pause()
+            assert str(table.get_row_at(0)[4]) == before
 
     run(real())
 

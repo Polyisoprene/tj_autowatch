@@ -194,46 +194,63 @@ class CoursePanel(Static):
             table.add_row(*self._row_cells(course, mark, percent_note=course.fee_text),
                           key=course.course_id)
 
-    def update_progress_only(self, progresses: dict[str, float]) -> int:
-        """只刷新「进度」列，不重建表格。
+    def update_course_progress(
+        self, course_id: str, studied: int, total: int
+    ) -> bool:
+        """更新单门课程的真实进度（小节已学 / 总时长）。
 
-        重建整个表格会丢失光标、滚动位置和勾选状态，而上报是每 30 秒一次的
-        高频操作，必须做增量更新。返回实际更新的行数。
+        只改进度列，不动光标、滚动和勾选。
+        返回是否真的更新了。
+        """
+        if total <= 0:
+            return False
+
+        table = self.query_one("#table-pending", DataTable)
+        for index, old in enumerate(self._pending):
+            if old.course_id != course_id:
+                continue
+            new = CourseBrief(
+                course_id=old.course_id,
+                name=old.name,
+                learn_percent=old.learn_percent,
+                scores=old.scores,
+                duration_seconds=old.duration_seconds,
+                studied_seconds=studied,
+                total_seconds=total,
+                selected=old.selected,
+                teacher=old.teacher,
+                class_fee=old.class_fee,
+                requires_exam=old.requires_exam,
+            )
+            try:
+                # 第 5 列（索引 4）是「进度」
+                table.update_cell_at((index, 4), new.progress_text)
+            except Exception:
+                return False
+            self._pending[index] = new
+            return True
+        return False
+
+    def replace_pending(self, briefs: list[CourseBrief]) -> int:
+        """用新的课程数据替换未完成列表，但保留光标与勾选。
+
+        只更新进度列、不改行顺序，避免光标跳动。
         """
         table = self.query_one("#table-pending", DataTable)
+        incoming = {b.course_id: b for b in briefs}
         updated = 0
 
-        for index, course in enumerate(self._pending):
-            new_percent = progresses.get(course.course_id)
-            if new_percent is None:
+        for index, old in enumerate(self._pending):
+            new = incoming.get(old.course_id)
+            if new is None:
                 continue
             try:
-                table.update_cell(course.course_id, "进度", f"{new_percent:.0f}%")
+                table.update_cell_at((index, 4), new.progress_text)
                 updated += 1
             except Exception:
-                # 该行尚未渲染：退回按下标更新
-                try:
-                    table.update_cell_at((index, 4), f"{new_percent:.0f}%")
-                    updated += 1
-                except Exception:
-                    pass
+                pass
+            self._pending[index] = new
 
-        # 同步内存模型，供后续判断/再次刷新使用
-        for index, course in enumerate(self._pending):
-            value = progresses.get(course.course_id)
-            if value is None:
-                continue
-            self._pending[index] = CourseBrief(
-                course_id=course.course_id,
-                name=course.name,
-                learn_percent=value,
-                scores=course.scores,
-                duration_seconds=course.duration_seconds,
-                selected=course.selected,
-                teacher=course.teacher,
-                class_fee=course.class_fee,
-                requires_exam=course.requires_exam,
-            )
         return updated
 
     @staticmethod
@@ -242,7 +259,7 @@ class CoursePanel(Static):
 
         已选课程显示学习进度；可选课程显示费用（percent_note 传入）。
         """
-        percent = percent_note if percent_note is not None else f"{course.learn_percent:.0f}%"
+        percent = percent_note if percent_note is not None else course.progress_text
         return [
             mark,
             course.name,
@@ -465,13 +482,15 @@ class WatchPanel(Static):
             label.update("[yellow]■ 已手动停止[/yellow]")
             return
 
-class _ProgressRefresh:
-    """后台线程拉到的课程进度快照（放进队列交给 UI 线程应用）。"""
+class _CourseProgress:
+    """后台线程查到的单门课程真实进度。"""
 
-    __slots__ = ("progresses",)
+    __slots__ = ("course_id", "studied", "total")
 
-    def __init__(self, progresses: dict[str, float]) -> None:
-        self.progresses = progresses
+    def __init__(self, course, *, studied: int, total: int) -> None:
+        self.course_id = course.id
+        self.studied = studied
+        self.total = total
 
 
 class AutoWatchApp(App):
@@ -670,8 +689,10 @@ class AutoWatchApp(App):
             except queue.Empty:
                 return
             try:
-                if isinstance(item, _ProgressRefresh):
-                    self.query_one(CoursePanel).update_progress_only(item.progresses)
+                if isinstance(item, _CourseProgress):
+                    self.query_one(CoursePanel).update_course_progress(
+                        item.course_id, item.studied, item.total
+                    )
                 else:
                     self._handle_event(item)
             except Exception:
@@ -711,12 +732,22 @@ class AutoWatchApp(App):
         def worker():
             try:
                 plan = self._current_plan
-                if plan is None or self._repository is None:
+                repository = self._repository
+                if plan is None or repository is None:
                     return
-                courses = self._repository.list_courses(plan, finished=False)
-                progresses = {c.course_id: c.learn_percent for c in courses}
-                if progresses:
-                    self._event_queue.put_nowait(_ProgressRefresh(progresses))
+                # 列表接口的 learnPercent 只有 0/100，必须查详情才能拿到
+                # 小节级真实进度。这里只查当前这门课，避免每次上报都
+                # 把所有课程详情拉一遍。
+                course = repository.get_course(plan, progress.course_id)
+                total = course.total_seconds
+                if total > 0:
+                    self._event_queue.put_nowait(
+                        _CourseProgress(
+                            course,
+                            studied=course.studied_seconds,
+                            total=total,
+                        )
+                    )
             except Exception:
                 pass
             finally:
@@ -908,7 +939,9 @@ class AutoWatchApp(App):
         try:
             # 补全必修/选修学时（列表接口不返回这些字段）
             plan = self._repository.plan_progress(plan)
-            pending = self._repository.list_courses(plan, finished=False)
+            pending = self._repository.list_courses(
+                plan, finished=False, with_progress=True
+            )
             finished = self._repository.list_courses(plan, finished=True)
             selectable = self._repository.list_selectable(plan)
             self.call_from_thread(self._show_courses, plan, pending, finished, selectable)
@@ -935,7 +968,9 @@ class AutoWatchApp(App):
             ok, reason = self._repository.select_course(plan, course.course_id)
             if ok:
                 self.call_from_thread(self._set_status, f"已加入：{course.name}，正在刷新...")
-                pending = self._repository.list_courses(plan, finished=False)
+                pending = self._repository.list_courses(
+                    plan, finished=False, with_progress=True
+                )
                 finished = self._repository.list_courses(plan, finished=True)
                 selectable = self._repository.list_selectable(plan)
                 self.call_from_thread(self._show_courses, plan, pending, finished, selectable)

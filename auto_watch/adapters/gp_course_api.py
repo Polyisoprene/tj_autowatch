@@ -245,7 +245,15 @@ class GpCourseApi:
 
     # -- 已选课程 -------------------------------------------------------- #
 
-    def list_courses(self, plan: TrainPlan, *, finished: bool) -> list[CourseBrief]:
+    def list_courses(
+        self, plan: TrainPlan, *, finished: bool, with_progress: bool = False
+    ) -> list[CourseBrief]:
+        """列出计划下的课程。
+
+        with_progress=True 时额外查每门课的详情，回填小节级进度。
+        列表接口的 learnPercent 只有 0/100，无法显示真实进度，
+        所以要看进度必须走详情（每门课一次请求）。
+        """
         briefs: list[CourseBrief] = []
         page = 1
         page_size = 50
@@ -273,7 +281,36 @@ class GpCourseApi:
             if not items or page * page_size >= (total or 0):
                 break
             page += 1
+
+        if with_progress:
+            briefs = [self._fill_progress(plan, b) for b in briefs]
         return briefs
+
+    def _fill_progress(self, plan: TrainPlan, brief: CourseBrief) -> CourseBrief:
+        """查课程详情，回填小节级真实进度。
+
+        详情接口失败时原样返回，不影响列表展示。
+        """
+        try:
+            course = self.get_course(plan, brief.course_id)
+        except Exception:
+            return brief
+        total = course.total_seconds
+        if total <= 0:
+            return brief
+        return CourseBrief(
+            course_id=brief.course_id,
+            name=brief.name,
+            learn_percent=brief.learn_percent,
+            scores=brief.scores,
+            duration_seconds=brief.duration_seconds,
+            studied_seconds=course.studied_seconds,
+            total_seconds=total,
+            selected=brief.selected,
+            teacher=brief.teacher,
+            class_fee=brief.class_fee,
+            requires_exam=brief.requires_exam,
+        )
 
     def get_course(self, plan: TrainPlan, course_id: str) -> Course:
         data = self._get(
