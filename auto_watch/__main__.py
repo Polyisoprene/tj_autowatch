@@ -21,7 +21,7 @@ from .adapters.gp_course_api import GpCourseApi
 from .adapters.gp_player import GpPlayer
 from .adapters.httpx_transport import HttpxTransport
 from .config import AppConfig
-from .domain.errors import DomainError
+from .domain.errors import CaptchaError, CredentialsError, DomainError
 from .services.login_service import LoginService
 from .services.study_service import StudyService
 
@@ -82,7 +82,10 @@ def build_ocr(engine: str = "template"):
 
 
 def build_login_service(
-    config: AppConfig, transport: HttpxTransport, ocr_engine: str = "template"
+    config: AppConfig,
+    transport: HttpxTransport,
+    ocr_engine: str = "template",
+    on_attempt=None,
 ) -> LoginService:
     return LoginService(
         transport=transport,
@@ -90,14 +93,18 @@ def build_login_service(
         ocr=build_ocr(ocr_engine),
         platform_id=config.platform_id,
         max_attempts=config.max_login_attempts,
+        on_attempt=on_attempt,
     )
 
 
 def login_and_build(
-    config: AppConfig, transport: HttpxTransport, ocr_engine: str = "template"
+    config: AppConfig,
+    transport: HttpxTransport,
+    ocr_engine: str = "template",
+    on_attempt=None,
 ):
     """登录并返回 (token, 课程仓库, 播放器)。"""
-    service = build_login_service(config, transport, ocr_engine)
+    service = build_login_service(config, transport, ocr_engine, on_attempt)
     result = service.login(config.credentials)
     service.verify_session(result.token)
     return result.token, GpCourseApi(transport, result.token), GpPlayer(transport, result.token)
@@ -202,13 +209,35 @@ def cmd_login(args: argparse.Namespace) -> int:
     if config is None:
         return 1
     transport = build_transport()
+
+    def report(record) -> None:
+        # 验证码失败会重试，要让用户看到过程，而不是最后才知道
+        print(
+            f"  第 {record.index} 次尝试失败：{record.reason}",
+            file=sys.stderr,
+        )
+
     try:
         token, _, _ = login_and_build(
-            config, transport, ocr_engine=getattr(args, "ocr", "template")
+            config,
+            transport,
+            ocr_engine=getattr(args, "ocr", "template"),
+            on_attempt=report,
         )
         print("登录成功，会话校验通过")
         print("token 前 12 位: " + token[:12] + "...（已省略）")
         return 0
+    except CaptchaError as exc:
+        print("登录失败：验证码始终没通过", file=sys.stderr)
+        print(f"  原因：{exc}", file=sys.stderr)
+        print("  提示：账号密码本身没有问题，只是验证码识别失败。", file=sys.stderr)
+        print("        重试一次通常就能成功；反复失败可加 --ocr ddddocr。", file=sys.stderr)
+        return 2
+    except CredentialsError as exc:
+        print("登录失败：账号或密码不正确", file=sys.stderr)
+        print(f"  服务端返回：{exc}", file=sys.stderr)
+        print("  提示：这不是验证码问题，请检查用户名和密码。", file=sys.stderr)
+        return 3
     except DomainError as exc:
         print("登录失败：" + str(exc), file=sys.stderr)
         return 1
@@ -347,7 +376,13 @@ def _add_plan_args(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import __version__
+
     parser = argparse.ArgumentParser(prog="auto_watch")
+    parser.add_argument(
+        "-V", "--version", action="version",
+        version=f"auto_watch {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", help="交互式生成配置文件")

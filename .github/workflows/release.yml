@@ -137,6 +137,49 @@ jobs:
           cd artifacts
           sha256sum * > SHA256SUMS.txt || shasum -a 256 * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: 提取本版本的更新说明
+        id: notes
+        shell: bash
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          if [ -f CHANGELOG.md ]; then
+            # 取出 "## $TAG" 到下一个 "## v" 之间的内容
+            awk -v tag="## $TAG" '
+              $0 == tag { found=1; next }
+              found && /^## v/ { exit }
+              found { print }
+            ' CHANGELOG.md > /tmp/notes.md
+          fi
+          if [ ! -s /tmp/notes.md ]; then
+            echo "（本版本暂无更新日志）" > /tmp/notes.md
+          fi
+          {
+            echo '## 下载'
+            echo ''
+            echo '| 平台 | 文件 |'
+            echo '|---|---|'
+            echo '| Linux (x86_64) | `autowatch-linux-x86_64` |'
+            echo '| Windows (x86_64) | `autowatch-windows-x86_64.exe` |'
+            echo ''
+            echo '两个都是单文件，无需安装 Python 或任何依赖，下载后直接运行。'
+            echo ''
+            echo '```bash'
+            echo '# Linux'
+            echo 'chmod +x autowatch-linux-x86_64'
+            echo './autowatch-linux-x86_64 tui'
+            echo ''
+            echo '# Windows（PowerShell）'
+            echo '.\autowatch-windows-x86_64.exe tui'
+            echo '```'
+            echo ''
+            echo 'SHA256 校验值见 `SHA256SUMS.txt`。'
+            echo ''
+            echo '---'
+            echo ''
+            cat /tmp/notes.md
+          } > /tmp/release_body.md
+          wc -l /tmp/release_body.md
+
       - name: 创建 Release
         uses: softprops/action-gh-release@v2
         with:
@@ -144,27 +187,7 @@ jobs:
           name: ${{ steps.version.outputs.tag }}
           draft: false
           prerelease: false
-          generate_release_notes: true
-          body: |
-            ## 下载
-
-            | 平台 | 文件 |
-            |---|---|
-            | Linux (x86_64) | `autowatch-linux-x86_64` |
-            | Windows (x86_64) | `autowatch-windows-x86_64.exe` |
-
-            两个都是单文件，无需安装 Python 或任何依赖，下载后直接运行。
-
-            ```bash
-            # Linux
-            chmod +x autowatch-linux-x86_64
-            ./autowatch-linux-x86_64 tui
-
-            # Windows（PowerShell）
-            .\autowatch-windows-x86_64.exe tui
-            ```
-
-            SHA256 校验值见 `SHA256SUMS.txt`。
+          body_path: /tmp/release_body.md
           files: |
             artifacts/autowatch-linux-x86_64
             artifacts/autowatch-windows-x86_64.exe

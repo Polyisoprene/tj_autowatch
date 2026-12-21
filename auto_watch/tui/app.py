@@ -43,6 +43,7 @@ from textual.widgets import (
 
 from ..adapters.event_publishers import MultiPublisher
 from ..domain.course import CourseBrief, TrainPlan
+from ..domain.errors import CaptchaError, CredentialsError
 from ..domain.events import EventKind, ProgressEvent, StudyState, WatchProgress
 
 
@@ -482,6 +483,15 @@ class WatchPanel(Static):
             label.update("[yellow]■ 已手动停止[/yellow]")
             return
 
+class _StatusMessage:
+    """后台线程要显示一条状态消息。"""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
 class _CourseProgress:
     """后台线程查到的单门课程真实进度。"""
 
@@ -496,6 +506,11 @@ class _CourseProgress:
 class AutoWatchApp(App):
     """主界面。"""
 
+    def __init__(self, *args, **kwargs) -> None:
+        from .. import __version__
+
+        super().__init__(*args, **kwargs)
+        self.TITLE = f"AutoWatch {__version__}"
 
     CSS = """
     Screen { layout: vertical; overflow: hidden; }
@@ -693,6 +708,8 @@ class AutoWatchApp(App):
                     self.query_one(CoursePanel).update_course_progress(
                         item.course_id, item.studied, item.total
                     )
+                elif isinstance(item, _StatusMessage):
+                    self._set_status(item.text)
                 else:
                     self._handle_event(item)
             except Exception:
@@ -895,10 +912,16 @@ class AutoWatchApp(App):
     def _do_login(self, config) -> None:
         from ..__main__ import build_transport, login_and_build
 
+        def report(record) -> None:
+            # 验证码会重试，把过程显示出来，别让用户以为是密码错
+            self._post_status(
+                f"验证码第 {record.index} 次未通过，正在换图重试…"
+            )
+
         try:
             self._transport = build_transport()
             _token, repository, player = login_and_build(
-                config, self._transport, ocr_engine="template"
+                config, self._transport, ocr_engine="template", on_attempt=report
             )
             self._repository = repository
             self._player = player
@@ -911,10 +934,24 @@ class AutoWatchApp(App):
                 except Exception:
                     enriched.append(plan)
             self.call_from_thread(self._show_plans, enriched)
+        except CaptchaError as exc:
+            self._post_status(
+                f"登录失败：验证码连续多次没通过（不是密码问题）。{exc}"
+            )
+        except CredentialsError as exc:
+            self._post_status(f"登录失败：账号或密码不正确（{exc}）")
         except Exception as exc:
-            self.call_from_thread(self._set_status, f"登录失败：{exc}")
+            self._post_status(f"登录失败：{exc}")
         finally:
             self._worker = None
+
+    def _post_status(self, message: str) -> None:
+        """从工作线程安全地更新状态栏。
+
+        直接用 call_from_thread 在部分环境下会阻塞，
+        统一走事件队列由 UI 定时器消费。
+        """
+        self._event_queue.put_nowait(_StatusMessage(message))
 
     def _show_plans(self, plans: list[TrainPlan]) -> None:
         self.query_one(PlanPanel).load_plans(plans)
