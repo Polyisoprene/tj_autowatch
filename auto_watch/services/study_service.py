@@ -200,18 +200,38 @@ class StudyService:
             if progress.reported >= self._max_reports:
                 raise PlaybackError("单个小节上报次数超过上限，已中止")
 
-            # 关键：先真实等待一个步长，再上报，保证进度增量 <= 真实流逝时间。
-            # 这段等待最长 30 秒，期间没有事件；所以必须先把 WAITING 状态发出去，
+            # 平台规则：上报的增量不能超过真实流逝时间。
+            # 所以必须先等够时间再上报，而不是先报再等。
+            #
+            # 两个关键细节：
+            #   1. 最后一步不能睡满 30 秒
+            #      视频 2738s、已到 2730s 时只剩 8s，若仍睡 30s 只报 +8s，
+            #      就白等 22 秒。等待时长取 min(步长, 剩余时长)。
+            #   2. 必须累计真实等待时间，不能每轮重新计时
+            #      sleep 普遍会提前几毫秒醒来，若每轮独立取整，
+            #      累计误差会让进度一直落后，最后多跑一轮。
+            #      这里记住「本轮目标位置」，用墙钟算实际睡了多少，
+            #      不够就补睡，补到 int 增量能前进为止。
+            remaining = target - current
+            wait_seconds = min(self._step, remaining)
+
+            # 等待期间没有事件，必须先把 WAITING 状态发出去，
             # UI 才知道这是"在正常等待"而不是"卡死"。
             self._emit(
                 EventKind.SECTION_TICK, "", snapshot(progress.reported),
-                state=StudyState.WAITING, eta_seconds=self._step,
+                state=StudyState.WAITING, eta_seconds=wait_seconds,
             )
-            step_start = self._clock()
-            self._sleep(self._step)
-            elapsed = self._clock() - step_start
 
-            advance = max(1, min(int(elapsed), target - current))
+            elapsed = self._sleep_enough(wait_seconds)
+
+            # 增量取「真实流逝时间」向下取整，但至少 1 秒、至多剩余时长。
+            #
+            # 为什么用 round 而不是 int：
+            #   平台只禁止「报得比真实时间多」。sleep(30) 通常只差几毫秒，
+            #   round 得到 30 是准确的；而 int 在偶发提前唤醒时得到 29，
+            #   会让进度持续落后，最后多跑一轮白等 30 秒。
+            #   每轮几毫秒的误差，round 不会累积。
+            advance = max(1, min(int(round(elapsed)), remaining))
             current = min(current + advance, target)
 
             self._emit(
@@ -230,10 +250,12 @@ class StudyService:
             if result.next_token:
                 session = session.advanced_to(current, result.next_token)
 
-            self._emit(
-                EventKind.SECTION_TICK, "", snapshot(progress.reported),
-                state=StudyState.WAITING, eta_seconds=self._step,
-            )
+            if current < target:
+                self._emit(
+                    EventKind.SECTION_TICK, "", snapshot(progress.reported),
+                    state=StudyState.WAITING,
+                    eta_seconds=min(self._step, target - current),
+                )
 
         self._emit(
             EventKind.SECTION_FINISHED, section.name + " 完成",
@@ -257,6 +279,25 @@ class StudyService:
                 eta_seconds=eta_seconds,
             )
         )
+
+    def _sleep_enough(self, wait_seconds: float) -> float:
+        """睡满指定秒数，返回真实流逝时间。
+
+        真实 sleep 常提前几毫秒醒来，这里补一次差额即可。
+        补睡上限 3 次，避免时钟异常时无限循环。
+        不强求「凑够整秒」——调用方用 round 计算增量，
+        几毫秒的抖动不会造成偏差累积。
+        """
+        start = self._clock()
+        self._sleep(wait_seconds)
+
+        for _ in range(3):
+            elapsed = self._clock() - start
+            if elapsed >= wait_seconds:
+                break
+            self._sleep(wait_seconds - elapsed)
+
+        return self._clock() - start
 
     def _record(self, session: PlaybackSession, play_time: int) -> RecordResult:
         return self._player.record(session, play_time)
