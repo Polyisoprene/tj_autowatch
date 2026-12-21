@@ -42,18 +42,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # ubuntu-22.04 的 Python 3.10 libpython 只有 8MB，
+          # 而 ubuntu-24/26 的 3.12 有 28MB，产物能小一半
+          - os: ubuntu-22.04
             artifact: autowatch-linux-x86_64
             binary: autowatch
+            python: "3.10"
           - os: windows-latest
             artifact: autowatch-windows-x86_64.exe
             binary: autowatch.exe
+            python: "3.12"
 
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
       - name: 安装依赖
         run: |

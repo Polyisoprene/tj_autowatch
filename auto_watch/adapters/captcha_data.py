@@ -7,6 +7,8 @@
 位图字符串长度 = 560，按行优先排列，'1' 表示墨迹。
 """
 
+from __future__ import annotations
+
 GLYPH_W = 20
 GLYPH_H = 28
 
