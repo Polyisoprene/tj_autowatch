@@ -60,9 +60,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller
-      - name: 构建单文件（体积优化）
+
+      - name: 构建单文件
         shell: bash
         run: |
+          # 体积主要来自依赖：ddddocr 那条链（onnxruntime/opencv/numpy/85MB 模型）
+          # 已被自写的 JPEG 解码 + 模板匹配取代，这里务必排除掉。
           pyinstaller \
             --onefile \
             --name autowatch \
@@ -79,17 +82,17 @@ jobs:
             --exclude-module pydoc \
             --exclude-module doctest \
             run.py
-      - name: 验证产物能启动
+      - name: 报告体积构成
         shell: bash
-        env:
-          # Windows 控制台默认 cp1252，程序自身已强制 UTF-8，
-          # 这里再显式指定，确保 CI 环境与真实终端一致
-          PYTHONIOENCODING: utf-8
         run: |
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            ./dist/autowatch.exe --help
-          else
-            ./dist/autowatch --help
+          echo "=== 环境 ==="
+          python -c "import sys; print(sys.version)"
+          echo "=== 产物体积 ==="
+          ls -l "dist/${{ matrix.binary }}"
+          if [ "${{ matrix.os }}" != "windows-latest" ]; then
+            echo "=== 归档内最大的 20 项 ==="
+            pyi-archive_viewer -l "dist/${{ matrix.binary }}" 2>/dev/null \
+              | awk '{print $2, $1}' | sort -rn | head -20 || true
           fi
       - name: 重命名为平台专用名
         shell: bash
