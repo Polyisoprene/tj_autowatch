@@ -10,6 +10,15 @@ class DomainError(Exception):
     """所有业务异常的基类。"""
 
 
+class NetworkError(DomainError):
+    """网络层失败：连不上、超时、DNS 解析不了等。
+
+    这类失败通常是环境问题（网络断了、代理没配、目标站点挂了），
+    跟账号密码无关，必须和「登录被拒绝」区分开，
+    否则用户会以为是自己的账号问题。
+    """
+
+
 class ApiError(DomainError):
     """业务接口返回了非 0 code。"""
 

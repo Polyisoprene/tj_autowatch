@@ -21,7 +21,12 @@ from .adapters.gp_course_api import GpCourseApi
 from .adapters.gp_player import GpPlayer
 from .adapters.httpx_transport import HttpxTransport
 from .config import AppConfig
-from .domain.errors import CaptchaError, CredentialsError, DomainError
+from .domain.errors import (
+    CaptchaError,
+    CredentialsError,
+    DomainError,
+    NetworkError,
+)
 from .services.login_service import LoginService
 from .services.study_service import StudyService
 
@@ -227,6 +232,11 @@ def cmd_login(args: argparse.Namespace) -> int:
         print("登录成功，会话校验通过")
         print("token 前 12 位: " + token[:12] + "...（已省略）")
         return 0
+    except NetworkError as exc:
+        print("登录失败：网络问题", file=sys.stderr)
+        print(f"  原因：{exc}", file=sys.stderr)
+        print("  提示：这不是账号或验证码的问题，请检查网络连接。", file=sys.stderr)
+        return 4
     except CaptchaError as exc:
         print("登录失败：验证码始终没通过", file=sys.stderr)
         print(f"  原因：{exc}", file=sys.stderr)
@@ -464,7 +474,19 @@ def main(argv: list[str] | None = None) -> int:
     _force_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+
+    try:
+        return args.func(args)
+    except NetworkError as exc:
+        # 网络类异常在任何子命令里都可能发生，统一给一句人话
+        print(f"网络错误：{exc}", file=sys.stderr)
+        return 4
+    except DomainError as exc:
+        print(f"操作失败：{exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已取消", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

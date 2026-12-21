@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import httpx
 
+from ..domain.errors import NetworkError
+
 
 class HttpxResponse:
     """把 httpx.Response 收窄成 HttpResponse 协议要求的形状。"""
@@ -62,6 +64,33 @@ class HttpxTransport:
             headers=default_headers or {},
         )
 
+    def _send(self, action: str, *args, **kwargs) -> HttpxResponse:
+        """统一执行请求，把网络层异常翻译成领域异常。
+
+        httpx 的 ConnectTimeout / ConnectError 等如果直接冒出去，
+        用户看到的是一大段 traceback，还以为是账号出了问题。
+        这里统一转成 NetworkError，CLI 就能给一句人话提示。
+        """
+        try:
+            response = self._client.request(action, *args, **kwargs)
+            response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise NetworkError(
+                f"请求超时（{type(exc).__name__}）。"
+                "请检查网络，或在代理环境下确认代理可用。"
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise NetworkError(
+                "连接不上服务器。请检查网络是否正常、是否需要代理。"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise NetworkError(
+                f"服务器返回异常状态码 {exc.response.status_code}，请稍后重试。"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkError(f"网络请求失败：{type(exc).__name__}") from exc
+        return HttpxResponse(response)
+
     def get(
         self,
         path: str,
@@ -69,9 +98,7 @@ class HttpxTransport:
         params: dict | None = None,
         headers: dict | None = None,
     ) -> HttpxResponse:
-        response = self._client.get(path, params=params, headers=headers or {})
-        response.raise_for_status()
-        return HttpxResponse(response)
+        return self._send("GET", path, params=params, headers=headers or {})
 
     def post_form(
         self,
@@ -80,9 +107,7 @@ class HttpxTransport:
         form: dict,
         headers: dict | None = None,
     ) -> HttpxResponse:
-        response = self._client.post(path, data=form, headers=headers or {})
-        response.raise_for_status()
-        return HttpxResponse(response)
+        return self._send("POST", path, data=form, headers=headers or {})
 
     def post_raw(
         self,
@@ -93,9 +118,7 @@ class HttpxTransport:
         headers: dict | None = None,
     ) -> HttpxResponse:
         merged = {"content-type": content_type, **(headers or {})}
-        response = self._client.post(path, content=body, headers=merged)
-        response.raise_for_status()
-        return HttpxResponse(response)
+        return self._send("POST", path, content=body, headers=merged)
 
     def close(self) -> None:
         if self._owns_client:
